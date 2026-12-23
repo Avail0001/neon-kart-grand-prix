@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Neon Kart Grand Prix</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;background:#070816;color:#fff;font-family:system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden}
+  header{position:fixed;inset:0 0 auto;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;z-index:5;background:linear-gradient(#070816ee,#07081644);pointer-events:none}
+  h1{font-size:19px;margin:0;letter-spacing:.06em} h1 span{color:#3df5ff}
+  .hud{font-weight:800;background:#ffffff22;border:1px solid #ffffff33;border-radius:99px;padding:7px 12px;white-space:nowrap}
+  canvas{display:block;width:100vw;height:100vh;background:radial-gradient(circle at 50% 40%,#1d2a6b,#070816 72%)}
+  #ov{position:fixed;inset:0;display:grid;place-items:center;background:#05051488;z-index:6}
+  .card{max-width:560px;margin:16px;text-align:center;background:#121233f2;border:1px solid #3df5ff66;border-radius:24px;padding:26px;box-shadow:0 24px 70px #000a}
+  .card h2{font-size:42px;margin:0 0 8px}.card p{color:#d7dcff;line-height:1.55}
+  button{border:0;border-radius:99px;padding:14px 28px;font-size:18px;font-weight:900;background:linear-gradient(90deg,#3df5ff,#8aff6a);cursor:pointer;color:#06121a}
+  button:focus-visible{outline:3px solid #ffd23f;outline-offset:3px}
+  #touch{position:fixed;inset:auto 0 0;display:none;justify-content:space-between;padding:14px;z-index:5}
+  .pad{display:flex;gap:10px}.pad button{width:62px;height:62px;padding:0;background:#ffffff33;color:#fff;font-size:22px}
+  #status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  @media(pointer:coarse){#touch{display:flex}} @media(max-width:640px){h1{font-size:14px}.hud{font-size:13px}.card h2{font-size:32px}}
+</style>
+</head>
+<body>
+<header><h1>NEON <span>KART</span> GRAND PRIX</h1><div class="hud" id="hud">Lap 1/3</div></header>
+<canvas id="g" aria-label="Neon Kart Grand Prix racing game"></canvas>
+<p id="status" role="status" aria-live="polite"></p>
+<div id="ov"><div class="card">
+  <h2>🏁 Neon Kart</h2>
+  <p>Race 7 AI rivals over 3 laps. Drift through corners to charge a boost, grab item boxes, and fire a mushroom, shield or star at the perfect moment.</p>
+  <p><b>↑ drive · ←→ steer · ↓ brake · Shift drift · Space item · P pause · M mute · R restart</b></p>
+  <button id="start">Start race</button>
+</div></div>
+<div id="touch">
+  <div class="pad"><button data-k="left" aria-label="Steer left">◀</button><button data-k="right" aria-label="Steer right">▶</button></div>
+  <div class="pad"><button data-k="item" aria-label="Use item">★</button><button data-k="drift" aria-label="Drift">↺</button><button data-k="down" aria-label="Brake">▼</button><button data-k="up" aria-label="Drive">▲</button></div>
+</div>
+<script>
+'use strict';
+// Neon Kart Grand Prix — a dependency-free top-down kart racer.
+// ?seed=N makes AI skill, item rolls and scenery repeatable.
+// ?shot=start|play|end stages a deterministic scene (used for screenshots/) and sets window.__shotReady.
+const params = new URLSearchParams(location.search);
+let seed = (parseInt(params.get('seed') || '1', 10) >>> 0) || 1;
+function rand(){ seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+
+const cv = document.getElementById('g'), ctx = cv.getContext('2d');
+const hud = document.getElementById('hud'), ov = document.getElementById('ov'), statusEl = document.getElementById('status');
+let W = 0, H = 0;
+function resize(){ const d = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0); }
+addEventListener('resize', resize); resize();
+
+const TAU = Math.PI * 2, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// Closed Catmull-Rom circuit through these control points.
+const raw = [[0,-520],[360,-500],[620,-330],[650,-60],[430,90],[560,330],[330,520],[-40,470],[-330,560],[-620,350],[-560,60],[-700,-250],[-430,-480]];
+const tr = [];
+for (let i = 0; i < raw.length; i++){
+  const p0 = raw[(i + raw.length - 1) % raw.length], p1 = raw[i], p2 = raw[(i + 1) % raw.length], p3 = raw[(i + 2) % raw.length];
+  for (let j = 0; j < 24; j++){
+    const t = j / 24, t2 = t * t, t3 = t2 * t;
+    tr.push({ x: .5 * (2*p1[0] + (-p0[0]+p2[0])*t + (2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*t2 + (-p0[0]+3*p1[0]-3*p2[0]+p3[0])*t3),
+              y: .5 * (2*p1[1] + (-p0[1]+p2[1])*t + (2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*t2 + (-p0[1]+3*p1[1]-3*p2[1]+p3[1])*t3) });
+  }
+}
+const N = tr.length, ROAD = 118, LAPS = 3;
+const names = ['You','Vega','Bolt','Miso','Nova','Pixel','Rogue','Comet'];
+const cols = ['#3df5ff','#ff4d8d','#ffd23f','#8aff6a','#b388ff','#ff8a3d','#4dffb8','#eeeeee'];
+// Deterministic scenery: neon cones/trees scattered off the racing line.
+const scenery = [];
+for (let i = 0; i < 220; i++){
+  const p = tr[(rand() * N) | 0], side = rand() < .5 ? -1 : 1, off = ROAD * (.75 + rand() * 1.5), a = rand() * TAU;
+  scenery.push({ x: p.x + Math.cos(a) * off * side, y: p.y + Math.sin(a) * off, r: 5 + rand() * 11, c: cols[(rand() * cols.length) | 0] });
+}
+
+let karts = [], boxes = [], parts = [], skids = [], keys = {};
+let state = 'menu', count = 3.2, time = 0, last = performance.now(), cam = { x: 0, y: 0 }, muted = false, lapStart = 0, bestLap = 0;
+
+function near(k){
+  let best = 1e18, bi = 0;
+  for (let i = 0; i < N; i += 2){ const d = (k.x - tr[i].x) ** 2 + (k.y - tr[i].y) ** 2; if (d < best){ best = d; bi = i; } }
+  return { i: bi, d: Math.sqrt(best) };
+}
+function reset(){
+  karts = []; parts = []; skids = []; time = 0; count = 3.2; state = 'count'; lapStart = 0; bestLap = 0;
+  for (let i = 0; i < 8; i++){
+    const idx = (N - 12 - Math.floor(i / 2) * 7) % N, p = tr[idx], q = tr[(idx + 8) % N];
+    const a = Math.atan2(q.y - p.y, q.x - p.x), s = i % 2 ? 34 : -34;
+    karts.push({ name: names[i], col: cols[i], x: p.x - Math.sin(a) * s, y: p.y + Math.cos(a) * s, vx: 0, vy: 0, a,
+      lap: 1, idx, prog: idx - N, skill: .9 + rand() * .14, off: (rand() - .5) * 70,
+      item: null, boost: 0, shield: 0, star: 0, drift: 0, fin: 0, place: i + 1 });
+  }
+  boxes = [];
+  for (let i = 18; i < N; i += 42) boxes.push({ i, x: tr[i].x, y: tr[i].y, t: 0 });
+  cam = { x: karts[0].x, y: karts[0].y };
+  ov.style.display = 'none';
+  statusEl.textContent = 'Race starting. Three laps against seven rivals.';
+}
+function beep(f){
+  if (muted) return;
+  try {
+    const A = beep.a || (beep.a = new AudioContext()), o = A.createOscillator(), v = A.createGain();
+    o.frequency.value = f; o.type = 'triangle'; v.gain.value = .05;
+    o.connect(v).connect(A.destination); o.start(); o.stop(A.currentTime + .15);
+  } catch (e) { /* audio is optional */ }
+}
+function useItem(k){
+  if (!k.item || state !== 'race') return;
+  if (k.item === '🍄') k.boost = Math.max(k.boost, 1.5);
+  if (k.item === '🛡️') k.shield = 6;
+  if (k.item === '⭐'){ k.star = 5; k.boost = Math.max(k.boost, 3); }
+  k.item = null;
+  if (k === karts[0]) beep(880);
+}
+function aiControl(k, ki, dt){
+  const a = tr[(k.idx + 26) % N];
+  let want = Math.atan2(a.y - k.y, a.x + Math.sin(time + ki) * k.off - k.x) - k.a;
+  while (want > Math.PI) want -= TAU;
+  while (want < -Math.PI) want += TAU;
+  if (k.item && rand() < dt * .25) useItem(k);
+  return { steer: clamp(want * 2.2, -1, 1), thr: 1, br: Math.abs(want) > 1.15 ? .7 : 0,
+           dr: Math.abs(want) > .72 && Math.hypot(k.vx, k.vy) > 300 };
+}
+function step(dt, autoPlayer){
+  if (state === 'count'){ count -= dt; if (count <= 0){ state = 'race'; beep(880); } return; }
+  if (state !== 'race') return;
+  time += dt;
+  karts.forEach((k, ki) => {
+    const nr = near(k), prev = k.idx;
+    k.idx = nr.i;
+    let d = k.idx - prev;
+    if (d < -N / 2) d += N;
+    if (d > N / 2) d -= N;
+    k.prog += d;
+    if (prev > N * .75 && k.idx < N * .25 && k.prog > 0){
+      k.lap++;
+      if (ki === 0 && k.lap <= LAPS){
+        const lapTime = time - lapStart; lapStart = time;
+        if (!bestLap || lapTime < bestLap) bestLap = lapTime;
+        statusEl.textContent = 'Lap ' + Math.min(k.lap, LAPS) + ' of ' + LAPS;
+      }
+      if (k.lap > LAPS && !k.fin) k.fin = time;
+    }
+    let c;
+    if (!ki && !autoPlayer){
+      c = { steer: (keys.right ? 1 : 0) - (keys.left ? 1 : 0), thr: keys.up ? 1 : 0, br: keys.down ? 1 : 0, dr: !!keys.drift };
+      if (keys.item){ useItem(k); keys.item = false; }
+    } else c = aiControl(k, ki, dt);
+
+    let sp = Math.hypot(k.vx, k.vy);
+    const offRoad = nr.d > ROAD * .52;
+    k.boost = Math.max(0, k.boost - dt); k.shield = Math.max(0, k.shield - dt); k.star = Math.max(0, k.star - dt);
+    const max = (offRoad ? 235 : 455) * (ki ? k.skill : 1) + (k.boost ? 190 : 0);
+    k.a += c.steer * dt * (c.dr ? 3.1 : 2.25) * clamp(sp / 180, 0, 1.15);
+    if (c.dr && c.steer && sp > 240){
+      k.drift += dt;
+      parts.push({ x: k.x, y: k.y, vx: -k.vx * .15, vy: -k.vy * .15, l: .35, c: k.drift > 1 ? '#ffd23f' : '#3df5ff' });
+      if (skids.length < 900) skids.push({ x: k.x, y: k.y, a: k.a, l: 4 });
+    } else {
+      if (k.drift > .65) k.boost = Math.max(k.boost, 1);
+      k.drift = 0;
+    }
+    const power = k.boost ? 620 : 430;
+    k.vx += Math.cos(k.a) * c.thr * power * dt;
+    k.vy += Math.sin(k.a) * c.thr * power * dt;
+    if (c.br){ k.vx -= Math.cos(k.a) * 360 * dt; k.vy -= Math.sin(k.a) * 360 * dt; }
+    // Grip: bleed sideways velocity, much less while drifting.
+    const fx = Math.cos(k.a), fy = Math.sin(k.a), fw = k.vx * fx + k.vy * fy;
+    const sx = k.vx - fw * fx, sy = k.vy - fw * fy, grip = Math.min(1, (c.dr ? 2.2 : 7) * dt);
+    k.vx -= sx * grip; k.vy -= sy * grip;
+    const drag = Math.exp(-(offRoad ? 1.5 : .32) * dt);
+    k.vx *= drag; k.vy *= drag;
+    sp = Math.hypot(k.vx, k.vy);
+    if (sp > max){ k.vx *= max / sp; k.vy *= max / sp; }
+    k.x += k.vx * dt; k.y += k.vy * dt;
+    for (const b of boxes){
+      b.t = Math.max(0, b.t - dt);
+      if (!b.t && !k.item && Math.hypot(k.x - b.x, k.y - b.y) < 34){
+        b.t = 5; k.item = ['🍄','🛡️','⭐'][(rand() * 3) | 0];
+        if (ki === 0) beep(660);
+      }
+    }
+  });
+  // Kart-on-kart bumps (a star kart shoves harder).
+  for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++){
+    const a = karts[i], b = karts[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+    if (d && d < 38){
+      const u = dx / d, v = dy / d, p = (38 - d) / 2;
+      a.x -= u * p; b.x += u * p; a.y -= v * p; b.y += v * p;
+      const shove = a.star ? 160 : 55, shoveB = b.star ? 160 : 55;
+      a.vx -= u * shoveB; a.vy -= v * shoveB; b.vx += u * shove; b.vy += v * shove;
+    }
+  }
+  parts = parts.filter(p => (p.l -= dt) > 0);
+  parts.forEach(p => { p.x += p.vx * dt; p.y += p.vy * dt; });
+  skids = skids.filter(s => (s.l -= dt) > 0);
+  [...karts].sort((a, b) => (b.fin ? 1e9 - b.fin : b.prog) - (a.fin ? 1e9 - a.fin : a.prog)).forEach((k, i) => k.place = i + 1);
+  const me = karts[0];
+  cam.x += (me.x + me.vx * .22 - cam.x) * Math.min(1, dt * 4);
+  cam.y += (me.y + me.vy * .22 - cam.y) * Math.min(1, dt * 4);
+  hud.textContent = 'Lap ' + Math.min(me.lap, LAPS) + '/' + LAPS + ' · P' + me.place + ' · ' +
+    Math.round(Math.hypot(me.vx, me.vy) * .36) + ' km/h · ' + time.toFixed(1) + 's' + (me.item ? ' · ' + me.item : '');
+  if (me.fin) finish();
+}
+function finish(){
+  state = 'done';
+  const me = karts[0];
+  const rows = [...karts].sort((a, b) => a.place - b.place)
+    .map(k => k.place + '. ' + k.name + (k.fin ? ' — ' + k.fin.toFixed(1) + 's' : '')).join('<br>');
+  ov.innerHTML = '<div class="card"><h2>' + (me.place === 1 ? '🏆 You win!' : '🏁 P' + me.place + ' finish') + '</h2><p>' + rows +
+    (bestLap ? '</p><p>Best lap: ' + bestLap.toFixed(1) + 's' : '') + '</p><button id="again">Race again</button></div>';
+  ov.style.display = 'grid';
+  document.getElementById('again').onclick = reset;
+  statusEl.textContent = 'Finished in position ' + me.place;
+  beep(1046);
+}
+function drawKart(k){
+  ctx.save(); ctx.translate(k.x, k.y);
+  ctx.fillStyle = '#00000055'; ctx.beginPath(); ctx.ellipse(3, 6, 24, 16, 0, 0, TAU); ctx.fill();
+  ctx.rotate(k.a);
+  if (k.shield || k.star){
+    ctx.strokeStyle = k.star ? '#ffd23f' : '#3df5ff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, 0, 30, 0, TAU); ctx.stroke();
+  }
+  ctx.fillStyle = '#111';
+  [[-13,-15],[11,-15],[-13,11],[11,11]].forEach(p => ctx.fillRect(p[0], p[1], 13, 8));
+  ctx.fillStyle = k.col; ctx.beginPath(); ctx.roundRect(-20, -15, 42, 30, 10); ctx.fill();
+  ctx.fillStyle = '#ffffffcc'; ctx.beginPath(); ctx.roundRect(-4, -11, 18, 22, 7); ctx.fill();
+  ctx.fillStyle = '#17203a'; ctx.beginPath(); ctx.arc(2, 0, 8, 0, TAU); ctx.fill();
+  if (k.boost){
+    ctx.fillStyle = '#ff8a3d'; ctx.beginPath();
+    ctx.moveTo(-20, -7); ctx.lineTo(-45 - rand() * 16, 0); ctx.lineTo(-20, 7); ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText(k.name, k.x, k.y - 28);
+}
+function draw(){
+  const bg = ctx.createRadialGradient(W / 2, H * .4, 60, W / 2, H * .4, Math.max(W, H) * .75);
+  bg.addColorStop(0, '#1d2a6b'); bg.addColorStop(1, '#070816');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W / 2 - cam.x, H / 2 - cam.y); ctx.lineJoin = 'round';
+  for (const s of scenery){
+    ctx.fillStyle = s.c + '55'; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill();
+    ctx.fillStyle = s.c; ctx.beginPath(); ctx.arc(s.x, s.y, s.r * .35, 0, TAU); ctx.fill();
+  }
+  const path = () => { ctx.beginPath(); tr.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); };
+  ctx.strokeStyle = '#10251f'; ctx.lineWidth = ROAD + 92; path(); ctx.stroke();
+  ctx.strokeStyle = '#eeeeee'; ctx.lineWidth = ROAD + 10; ctx.setLineDash([34, 26]); path(); ctx.stroke(); ctx.setLineDash([]);
+  ctx.strokeStyle = '#252a3d'; ctx.lineWidth = ROAD; path(); ctx.stroke();
+  ctx.strokeStyle = '#ffffff66'; ctx.lineWidth = 3; ctx.setLineDash([22, 30]); path(); ctx.stroke(); ctx.setLineDash([]);
+  ctx.strokeStyle = '#00000088'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  for (const s of skids){ ctx.globalAlpha = Math.min(.6, s.l / 4); ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x - Math.cos(s.a) * 14, s.y - Math.sin(s.a) * 14); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  const s0 = tr[0], a0 = Math.atan2(tr[4].y - s0.y, tr[4].x - s0.x);
+  ctx.save(); ctx.translate(s0.x, s0.y); ctx.rotate(a0);
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 8; c++){
+    ctx.fillStyle = (r + c) % 2 ? '#fff' : '#111';
+    ctx.fillRect(-12 + r * 6, -ROAD / 2 + c * ROAD / 8, 6, ROAD / 8);
+  }
+  ctx.restore();
+  for (const b of boxes){
+    if (b.t) continue;
+    ctx.save(); ctx.translate(b.x, b.y + Math.sin(time * 4 + b.i) * 4); ctx.rotate(time * 1.5);
+    ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.roundRect(-15, -15, 30, 30, 7); ctx.fill();
+    ctx.fillStyle = '#7a4a00'; ctx.font = '900 20px system-ui'; ctx.textAlign = 'center'; ctx.fillText('?', 0, 7);
+    ctx.restore();
+  }
+  for (const p of parts){
+    ctx.globalAlpha = p.l; ctx.fillStyle = p.c;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  [...karts].sort((a, b) => a.y - b.y).forEach(drawKart);
+  ctx.restore();
+
+  // Minimap + live standings.
+  const mw = 150, mh = 120, mx = W - mw - 16, my = 64;
+  ctx.fillStyle = '#070816bb'; ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 14); ctx.fill();
+  ctx.strokeStyle = '#ffffff88'; ctx.lineWidth = 5; ctx.beginPath();
+  tr.forEach((p, i) => { const x = mx + 75 + p.x * .085, y = my + 60 + p.y * .085; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.closePath(); ctx.stroke();
+  for (const k of karts){
+    ctx.fillStyle = k.col; ctx.beginPath();
+    ctx.arc(mx + 75 + k.x * .085, my + 60 + k.y * .085, k === karts[0] ? 5 : 3.5, 0, TAU); ctx.fill();
+  }
+  ctx.fillStyle = '#070816bb'; ctx.beginPath(); ctx.roundRect(16, 64, 132, 8 * 19 + 14, 14); ctx.fill();
+  ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'left';
+  [...karts].sort((a, b) => a.place - b.place).forEach((k, i) => {
+    ctx.fillStyle = k.col; ctx.fillRect(28, 78 + i * 19, 10, 10);
+    ctx.fillStyle = k === karts[0] ? '#ffd23f' : '#fff';
+    ctx.fillText(k.place + '  ' + k.name, 46, 88 + i * 19);
+  });
+  // Drift charge meter for the player.
+  const me = karts[0];
+  if (me && (me.drift > 0 || me.boost > 0)){
+    const w = 220, x = W / 2 - w / 2, y = H - 44;
+    ctx.fillStyle = '#ffffff33'; ctx.beginPath(); ctx.roundRect(x, y, w, 12, 6); ctx.fill();
+    ctx.fillStyle = me.boost > 0 ? '#ff8a3d' : (me.drift > .65 ? '#ffd23f' : '#3df5ff');
+    ctx.beginPath(); ctx.roundRect(x, y, w * clamp(me.boost > 0 ? 1 : me.drift / .65, 0, 1), 12, 6); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(me.boost > 0 ? 'BOOST!' : 'DRIFT', W / 2, y - 6);
+  }
+  if (state === 'count'){
+    ctx.fillStyle = '#fff'; ctx.font = '900 96px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(String(Math.ceil(count)), W / 2, H / 2);
+  }
+  if (state === 'paused'){
+    ctx.fillStyle = '#050514aa'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff'; ctx.font = '900 44px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('Paused — P to resume', W / 2, H / 2);
+  }
+}
+function loop(n){
+  const dt = Math.min(.033, (n - last) / 1000); last = n;
+  if (state !== 'paused') step(dt, false);
+  if (karts.length) draw();
+  requestAnimationFrame(loop);
+}
+
+const keyMap = { ArrowUp:'up', KeyW:'up', ArrowDown:'down', KeyS:'down', ArrowLeft:'left', KeyA:'left',
+  ArrowRight:'right', KeyD:'right', ShiftLeft:'drift', ShiftRight:'drift', Space:'item' };
+addEventListener('keydown', e => {
+  if (keyMap[e.code]){ keys[keyMap[e.code]] = true; e.preventDefault(); }
+  if (e.code === 'KeyR' || (e.code === 'Enter' && state === 'menu')) reset();
+  if (e.code === 'KeyM') muted = !muted;
+  if (e.code === 'KeyP' || e.code === 'Escape'){
+    if (state === 'race') state = 'paused';
+    else if (state === 'paused') state = 'race';
+  }
+});
+addEventListener('keyup', e => { if (keyMap[e.code]) keys[keyMap[e.code]] = false; });
+document.querySelectorAll('#touch button').forEach(b => {
+  const k = b.dataset.k;
+  b.onpointerdown = e => { e.preventDefault(); keys[k] = true; };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => keys[k] = false;
+});
+document.getElementById('start').onclick = () => { beep(660); reset(); };
+
+// Boot: menu scene, or a staged deterministic screenshot scene.
+reset();
+const shot = params.get('shot');
+if (shot === 'play' || shot === 'end'){
+  state = 'race'; count = 0;
+  const seconds = shot === 'play' ? 14 : 95;
+  for (let t = 0; t < seconds; t += 1 / 60){
+    step(1 / 60, true);
+    if (state === 'done') break;
+  }
+  if (shot === 'end' && state !== 'done'){ karts[0].fin = time; finish(); }
+  draw();
+  window.__shotReady = true;
+} else {
+  state = 'menu'; ov.style.display = 'grid'; draw();
+  if (shot === 'start') window.__shotReady = true;
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
